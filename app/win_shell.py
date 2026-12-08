@@ -9,11 +9,14 @@ import threading
 from collections.abc import Callable
 
 GWL_EXSTYLE = -20
+GWLP_HWNDPARENT = -8
+WS_EX_NOACTIVATE = 0x08000000
 WS_EX_APPWINDOW = 0x00040000
 WS_EX_TOOLWINDOW = 0x00000080
 SWP_NOMOVE = 0x0002
 SWP_NOSIZE = 0x0001
 SWP_NOZORDER = 0x0004
+SWP_NOACTIVATE = 0x0010
 SWP_FRAMECHANGED = 0x0020
 SW_HIDE = 0
 SW_RESTORE = 9
@@ -59,6 +62,64 @@ def enable_glass(root, tint: int = 0x0F0F0F, opacity: int = 0x99, blur: bool = T
         return bool(ctypes.windll.user32.SetWindowCompositionAttribute(hwnd, ctypes.byref(data)))
     except (OSError, AttributeError):
         return False
+
+
+def enable_dpi_awareness() -> None:
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)  # 1 = system aware
+    except (OSError, AttributeError):
+        pass
+
+
+def screen_scale(root) -> float:
+    """1.0 at 100% Windows scale, 1.5 at 150%."""
+    return max(1.0, root.winfo_fpixels("1i") / 96.0)
+
+
+def add_click_catcher(root) -> None:
+    """Clicks on the see-through glass pixels fall through the window to whatever is behind it.
+
+    An all but invisible window of the same size sits right under ours and takes those clicks.
+    Ours is made its "owned" window, so Windows always keeps it on top of the catcher.
+    """
+    import tkinter as tk
+
+    catcher = tk.Toplevel(root, bg="#000000")
+    catcher.overrideredirect(True)
+    catcher.attributes("-alpha", 0.01)
+    catcher.withdraw()
+    user32 = ctypes.windll.user32
+    long_ptr = ctypes.c_ssize_t
+    get_long = getattr(user32, "GetWindowLongPtrW", user32.GetWindowLongW)
+    set_long = getattr(user32, "SetWindowLongPtrW", user32.SetWindowLongW)
+    get_long.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    get_long.restype = long_ptr
+    set_long.argtypes = [ctypes.c_void_p, ctypes.c_int, long_ptr]
+    set_long.restype = long_ptr
+
+    def follow(event=None) -> None:
+        if event is not None and event.widget is not root and event.type.name in ("Configure", "Map", "Unmap"):
+            return
+        if root.state() != "normal":
+            catcher.withdraw()
+            return
+        x, y = window_origin(root)
+        catcher.geometry(f"{root.winfo_width()}x{root.winfo_height()}+{x}+{y}")
+        if catcher.state() != "normal":
+            catcher.deiconify()
+            under = _hwnd_from_tk(catcher)
+            # tool window (not in Alt+Tab) that never takes focus
+            set_long(under, GWL_EXSTYLE, get_long(under, GWL_EXSTYLE) | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)
+            set_long(_hwnd_from_tk(root), GWLP_HWNDPARENT, under)
+        # keep the catcher directly under our window, whatever else was opened in between
+        user32.SetWindowPos(
+            ctypes.c_void_p(_hwnd_from_tk(catcher)), ctypes.c_void_p(_hwnd_from_tk(root)),
+            0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        )
+
+    for sequence in ("<Configure>", "<Map>", "<Unmap>", "<FocusIn>", "<ButtonPress>"):
+        root.bind(sequence, follow, add="+")
+    root.after(200, follow)
 
 
 def window_origin(root) -> tuple[int, int]:
