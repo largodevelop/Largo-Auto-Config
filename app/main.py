@@ -16,11 +16,14 @@ from PIL import Image, ImageDraw
 import pystray
 
 import autostart
+import crop_editor
 import grid_manager
+import menu_background
+import tab_background
 import updater
 import version
-from paths import APP_NAME, ensure_dirs, load_config, save_config, detect_steam_path
-from launch_options import apply_launch_options
+from paths import APP_NAME, ensure_dirs, load_config, save_config, detect_steam_path, detect_dota_root
+from launch_options import apply_launch_options, current_value, localconfig_path
 from profile_manager import (
     apply_autoexec,
     clear_autoexec,
@@ -62,6 +65,10 @@ class App:
             on_add_grid=self.on_add_grid,
             on_delete_grid=self.on_delete_grid,
             on_launch_dota=self.on_launch_dota,
+            on_pick_tab_bg=self.on_pick_tab_bg,
+            on_clear_tab_bg=self.on_clear_tab_bg,
+            on_pick_menu_bg=self.on_pick_menu_bg,
+            on_clear_menu_bg=self.on_clear_menu_bg,
         )
         self._update_info: dict | None = None
         self._updating = False
@@ -70,6 +77,8 @@ class App:
         self.window.set_autoexec(str(self.cfg.get("autoexec_name") or "") if has_autoexec() else "")
         self.window.set_launch_options(str(self.cfg.get("launch_options") or ""))
         self._show_grids()
+        self.window.set_tab_bg(str(self.cfg.get("tab_bg_name") or "") if tab_background.has_image() else "")
+        self.window.set_menu_bg(str(self.cfg.get("menu_bg_name") or "") if menu_background.current() else "")
         start_activate_watcher(lambda: self.window.after(0, self.window.show))
 
     def start(self) -> None:
@@ -307,7 +316,7 @@ class App:
             return
         notes: list[str] = []
         errors: list[str] = []
-        for note, err in (self._apply_autoexec(), self._apply_launch_options(), self._apply_grid()):
+        for note, err in (self._apply_autoexec(), self._apply_launch_options(), self._apply_grid(), self._apply_tab_bg(), self._apply_menu_bg()):
             if note:
                 notes.append(note)
             if err:
@@ -422,6 +431,128 @@ class App:
             self.window.set_status(f"сетка «{name}» возвращена к исходной")
         else:
             self.window.set_status(f"сетка «{name}» убрана из списка (в играх не тронута)")
+
+    # ---- scoreboard (Tab) background --------------------------------------
+
+    def _dota_launch_options(self) -> str:
+        options = str(self.cfg.get("launch_options") or "")
+        if not options.strip() and self.steam and self._account:
+            try:
+                path = localconfig_path(self.steam, self._account.account_id)
+                options = current_value(path.read_text(encoding="utf-8", errors="ignore")) or ""
+            except OSError:
+                pass
+        return options
+
+    def _apply_tab_bg(self) -> tuple[str, str]:
+        """Returns (note, error); note is set only if the file in Dota was rewritten."""
+        if not tab_background.has_image():
+            return "", ""
+        if is_dota_running():
+            self._pending_sync = True
+            return "", ""
+        try:
+            root = detect_dota_root(self.steam, self.cfg)
+            if not root:
+                return "", "фон таблицы: Dota не найдена"
+            changed, warning = tab_background.apply(root, self._dota_launch_options())
+        except Exception as exc:
+            return "", f"фон таблицы: {exc}"
+        if warning:
+            return "", warning
+        return ("фон таблицы применён" if changed else ""), ""
+
+    def on_pick_tab_bg(self, path: str, box=None) -> None:
+        try:
+            tab_background.store_image(Path(path), box)
+        except Exception as exc:
+            self.window.set_status(f"не удалось открыть картинку: {exc}", ok=False)
+            return
+        if not crop_editor.is_kept_copy(Path(path)):  # re-cropping keeps the name of the picked file
+            self.cfg["tab_bg_name"] = Path(path).name
+        save_config(self.cfg)
+        self.window.set_tab_bg(self.cfg["tab_bg_name"])
+        note, err = self._apply_tab_bg()
+        if is_dota_running():
+            self.window.set_status("фон таблицы применится после закрытия Dota")
+        else:
+            self.window.set_status(err or note or "фон таблицы уже стоит", ok=not err)
+
+    def on_clear_tab_bg(self) -> None:
+        if not tab_background.has_image():
+            return
+        if is_dota_running():
+            self.window.set_status("закрой Dota, чтобы убрать фон таблицы", ok=False)
+            return
+        try:
+            tab_background.remove(detect_dota_root(self.steam, self.cfg))
+        except OSError as exc:
+            self.window.set_status(f"фон таблицы: {exc}", ok=False)
+            return
+        self.cfg["tab_bg_name"] = ""
+        save_config(self.cfg)
+        self.window.set_tab_bg("")
+        self.window.set_status("фон таблицы возвращён стандартный")
+
+    # ---- main menu background ----------------------------------------------
+
+    def _apply_menu_bg(self) -> tuple[str, str]:
+        if not menu_background.current():
+            return "", ""
+        if is_dota_running():
+            self._pending_sync = True
+            return "", ""
+        try:
+            root = detect_dota_root(self.steam, self.cfg)
+            if not root:
+                return "", "фон меню: Dota не найдена"
+            changed, warning = menu_background.apply(root, self._dota_launch_options())
+        except Exception as exc:
+            return "", f"фон меню: {exc}"
+        if warning:
+            return "", warning
+        return ("фон меню применён" if changed else ""), ""
+
+    def on_pick_menu_bg(self, path: str, box=None) -> None:
+        self.window.set_status("готовлю фон меню…")
+
+        def work() -> None:  # converting a video takes a while: keep the window alive
+            try:
+                menu_background.store(Path(path), box)
+            except Exception as exc:
+                text = str(exc) if isinstance(exc, ValueError) else "не удалось прочитать файл"
+                self.window.after(0, lambda: self.window.set_status(f"фон меню: {text}", ok=False))
+                return
+            kept = crop_editor.is_kept_copy(Path(path))
+            self.window.after(0, lambda: self._menu_bg_ready("" if kept else Path(path).name))
+
+        threading.Thread(target=work, name="largo-menu-bg", daemon=True).start()
+
+    def _menu_bg_ready(self, name: str) -> None:
+        self.cfg["menu_bg_name"] = name or self.cfg.get("menu_bg_name") or "фон"
+        save_config(self.cfg)
+        self.window.set_menu_bg(self.cfg["menu_bg_name"])
+        note, err = self._apply_menu_bg()
+        if is_dota_running():
+            self.window.set_status("фон меню применится после закрытия Dota")
+        else:
+            self.window.set_status(err or note or "фон меню уже стоит", ok=not err)
+
+    def on_clear_menu_bg(self) -> None:
+        if not menu_background.current():
+            return
+        if is_dota_running():
+            self.window.set_status("закрой Dota, чтобы убрать фон меню", ok=False)
+            return
+        try:
+            menu_background.remove(detect_dota_root(self.steam, self.cfg))
+        except OSError as exc:
+            self.window.set_status(f"фон меню: {exc}", ok=False)
+            return
+        self.cfg["menu_bg_name"] = ""
+        save_config(self.cfg)
+        self.window.set_menu_bg("")
+        self.window.set_status("фон меню возвращён стандартный")
 
     def _apply_autoexec(self) -> tuple[str, str]:
         """Returns (note, error); note is set only if the live file was rewritten."""

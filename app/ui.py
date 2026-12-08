@@ -5,16 +5,20 @@ from __future__ import annotations
 import sys
 import tkinter as tk
 import tkinter.font as tkfont
-from tkinter import filedialog
+from tkinter import filedialog, messagebox
 from collections.abc import Callable
 from pathlib import Path
 
 import windnd
-from PIL import Image, ImageDraw, ImageTk
+from PIL import Image, ImageDraw, ImageEnhance, ImageOps, ImageTk
 
+import background_library as library
 import grid_manager
+import menu_background
+import tab_background
+import crop_editor
 import version
-from win_shell import enable_glass, hide_from_taskbar, set_taskbar_progress, window_handle, window_origin
+from win_shell import add_click_catcher, enable_dpi_awareness, enable_glass, screen_scale, hide_from_taskbar, set_taskbar_progress, window_handle, window_origin
 
 # Design tokens (Largo CRM)
 BG = "#010101"  # colour key: Tk paints it, Windows makes it see-through glass (see win_shell.enable_glass)
@@ -49,6 +53,59 @@ LOGO_ON = ASSETS / "brand_icon.png"
 LOGO_OFF = ASSETS / "brand_off.png"
 LOGO_SIZE = 30
 
+# Layout numbers in this file are for 100% screen scale; px() turns them into real pixels.
+SCALE = 1.0
+
+
+def px(value: float) -> int:
+    return round(value * SCALE)
+
+
+def _grid_picture(name: str) -> Image.Image | None:
+    path = grid_manager.preview_path(name)
+    return Image.open(path).convert("RGB") if path else None
+
+
+def _background_picture(kind: str, key: str) -> Image.Image | None:
+    """How the saved background looks: cropped, darkened and with the game's panels drawn over."""
+    item = library.get(kind, key)
+    if not item or item.file.suffix.lower() not in menu_background.IMAGE_TYPES:
+        return None
+    module = menu_background if kind == "menu" else tab_background
+    size = (960, 540) if kind == "menu" else (413, 453)
+    with Image.open(item.file) as img:
+        picture = ImageOps.exif_transpose(img).convert("RGB")
+    if item.box:
+        picture = picture.crop(item.box)
+    picture = ImageOps.fit(picture, size, Image.Resampling.LANCZOS)
+    look = item.look or module.look()
+    picture = ImageEnhance.Brightness(picture).enhance(1 - look["dim"] / 100)
+    if kind == "menu":
+        return picture
+    picture = picture.convert("RGBA")
+    picture.alpha_composite(crop_editor._overlay(size, "scoreboard"))
+    return picture.convert("RGB")
+
+
+class _Canvas(tk.Canvas):
+    """Canvas that takes sizes and coordinates in 100%-scale units."""
+
+    def __init__(self, parent, **kw) -> None:
+        for key in ("width", "height"):
+            if key in kw:
+                kw[key] = px(kw[key])
+        super().__init__(parent, **kw)
+
+    def _create(self, itemType, args, kw):
+        if len(args) == 1 and isinstance(args[0], (tuple, list)):
+            args = args[0]
+        args = tuple(v * SCALE for v in args)
+        if itemType == "window":
+            for key in ("width", "height"):
+                if key in kw:
+                    kw[key] = px(kw[key])
+        return super()._create(itemType, args, kw)
+
 
 def _rgb(hex_color: str) -> tuple[int, int, int]:
     h = hex_color.lstrip("#")
@@ -61,7 +118,7 @@ def _blend(fg: str, bg: str, alpha: float) -> tuple[int, int, int]:
 
 
 def _finish(img: Image.Image, size: tuple[int, int]) -> ImageTk.PhotoImage:
-    return ImageTk.PhotoImage(img.resize(size, Image.Resampling.LANCZOS).convert("RGB"))
+    return ImageTk.PhotoImage(img.resize((px(size[0]), px(size[1])), Image.Resampling.LANCZOS).convert("RGB"))
 
 
 def _rounded(w: int, h: int, r: int, fill: str, outline: str | None = None, bg: str = BG) -> ImageTk.PhotoImage:
@@ -99,8 +156,8 @@ def _lamp(color: str, bg: str) -> ImageTk.PhotoImage:
 def _logo(path: Path) -> ImageTk.PhotoImage | None:
     if not path.is_file():
         return None
-    img = Image.open(path).convert("RGBA").resize((LOGO_SIZE, LOGO_SIZE), Image.Resampling.LANCZOS)
-    canvas = Image.new("RGBA", (LOGO_SIZE, LOGO_SIZE), BAR_BG)
+    img = Image.open(path).convert("RGBA").resize((px(LOGO_SIZE), px(LOGO_SIZE)), Image.Resampling.LANCZOS)
+    canvas = Image.new("RGBA", img.size, BAR_BG)
     canvas.alpha_composite(img)
     return ImageTk.PhotoImage(canvas.convert("RGB"))
 
@@ -134,7 +191,7 @@ class HoverTip:
             tip.attributes("-topmost", True)
         except tk.TclError:
             pass
-        frame = tk.Frame(tip, bg=LINE, padx=1, pady=1)
+        frame = tk.Frame(tip, bg=LINE, padx=px(1), pady=px(1))
         frame.pack()
         tk.Label(
             frame,
@@ -143,9 +200,9 @@ class HoverTip:
             bg="#151516",
             fg=TEXT_DIM,
             font=("Segoe UI", 8),
-            padx=8,
-            pady=6,
-            wraplength=280,
+            padx=px(8),
+            pady=px(6),
+            wraplength=px(280),
         ).pack()
         self._tip = tip
 
@@ -164,7 +221,7 @@ class HoverTip:
             self._tip = None
 
 
-class _Card(tk.Canvas):
+class _Card(_Canvas):
     """Labelled value card: UPPERCASE mono caption, value, status lamp."""
 
     def __init__(self, parent: tk.Widget, width: int, label: str, mono: str) -> None:
@@ -181,7 +238,7 @@ class _Card(tk.Canvas):
         self.itemconfigure(self._lamp_item, image=self._lamps[lamp])
 
 
-class _Button(tk.Canvas):
+class _Button(_Canvas):
     """Rounded button: 'primary' (light) or outlined ghost."""
 
     def __init__(self, parent: tk.Widget, text: str, command: Callable[[], None], font: tuple, primary: bool, bg: str = BG) -> None:
@@ -207,7 +264,7 @@ class _Button(tk.Canvas):
         self.itemconfigure(self._label, fill=self._fg[state])
 
 
-class _ToggleCard(tk.Canvas):
+class _ToggleCard(_Canvas):
     """Card with a caption on the left and a pill switch on the right."""
 
     def __init__(self, parent: tk.Widget, width: int, label: str, command: Callable[[], None], sans: str) -> None:
@@ -224,7 +281,7 @@ class _ToggleCard(tk.Canvas):
         self.itemconfigure(self._sw, image=self._on if enabled else self._off)
 
 
-class _FileCard(tk.Canvas):
+class _FileCard(_Canvas):
     """Card that shows a chosen file name (or a hint); click picks, right click clears."""
 
     def __init__(
@@ -257,7 +314,7 @@ class _FileCard(tk.Canvas):
             self.itemconfigure(self._value, text="выбрать или перетащить", fill=TEXT_MUTED_SM)
 
 
-class _Pill(tk.Canvas):
+class _Pill(_Canvas):
     """Rounded pill button with its own colours; text can change (selected / not selected)."""
 
     def __init__(self, parent, text, command, font, width, height=32, fill=BG_CARD, hover="#262628",
@@ -292,7 +349,7 @@ class _Pill(tk.Canvas):
         self.itemconfigure(self._label, fill=self._colors[3] if state else self._colors[2])
 
 
-class _Tabs(tk.Canvas):
+class _Tabs(_Canvas):
     """Segmented pill with the section names; the active one is tinted with the accent."""
 
     TRACK = "#0e0e10"
@@ -321,7 +378,7 @@ class _Tabs(tk.Canvas):
             )
 
     def _click(self, event) -> None:
-        i = max(0, min(len(self._names) - 1, int((event.x - 4) // self._seg)))
+        i = max(0, min(len(self._names) - 1, int((event.x / SCALE - 4) // self._seg)))
         if i != self._index:
             self.select(i)
             self._on_change(i)
@@ -331,12 +388,13 @@ class _Tabs(tk.Canvas):
         self._draw()
 
 
-class _Carousel(tk.Canvas):
+class _Carousel(_Canvas):
     """Big picture of the grid with ‹ › to flip through the list (mouse wheel works too)."""
 
-    def __init__(self, parent, width, height, on_view) -> None:
+    def __init__(self, parent, width, height, on_view, load=_grid_picture, whole=False) -> None:
         super().__init__(parent, width=width, height=height, bg=BG, highlightthickness=0, bd=0)
         self._w_px, self._h_px = width, height
+        self._load, self._whole = load, whole
         self._on_view = on_view
         self._names: list[str] = []
         self._selected = ""
@@ -350,24 +408,24 @@ class _Carousel(tk.Canvas):
         cached = self._cache.get(name)
         if cached is not None:
             return cached
+        w, h = px(self._w_px), px(self._h_px)
         photo = self._placeholder
-        path = grid_manager.preview_path(name)
-        if path is not None:
-            try:
-                src = Image.open(path).convert("RGB")
-                scale = max(self._w_px / src.width, self._h_px / src.height)
+        try:
+            src = self._load(name)
+            if src is not None:
+                scale = (min if self._whole else max)(w / src.width, h / src.height)
                 src = src.resize((max(1, round(src.width * scale)), max(1, round(src.height * scale))), Image.Resampling.LANCZOS)
-                left, top = (src.width - self._w_px) // 2, (src.height - self._h_px) // 2
-                crop = src.crop((left, top, left + self._w_px, top + self._h_px))
+                crop = Image.new("RGB", (w, h), (10, 10, 12))
+                crop.paste(src, ((w - src.width) // 2, (h - src.height) // 2))
                 s = 4
-                mask = Image.new("L", (self._w_px * s, self._h_px * s), 0)
-                ImageDraw.Draw(mask).rounded_rectangle((0, 0, self._w_px * s - 1, self._h_px * s - 1), radius=16 * s, fill=255)
-                mask = mask.resize((self._w_px, self._h_px), Image.Resampling.LANCZOS)
-                canvas = Image.new("RGB", (self._w_px, self._h_px), _rgb(BG))
+                mask = Image.new("L", (w * s, h * s), 0)
+                ImageDraw.Draw(mask).rounded_rectangle((0, 0, w * s - 1, h * s - 1), radius=px(16) * s, fill=255)
+                mask = mask.resize((w, h), Image.Resampling.LANCZOS)
+                canvas = Image.new("RGB", (w, h), _rgb(BG))
                 canvas.paste(crop, (0, 0), mask)
                 photo = ImageTk.PhotoImage(canvas)
-            except Exception:
-                photo = self._placeholder
+        except Exception:
+            photo = self._placeholder
         self._cache[name] = photo
         return photo
 
@@ -395,7 +453,12 @@ class _Carousel(tk.Canvas):
         self.delete("all")
         name = self.current()
         if name:
-            self.create_image(0, 0, image=self._image(name), anchor="nw")
+            image = self._image(name)
+            self.create_image(0, 0, image=image, anchor="nw")
+            if image is self._placeholder:
+                self.create_text(self._w_px // 2, self._h_px // 2, text="▶  видео", fill=TEXT_DIM, font=("Segoe UI", 12))
+        else:
+            self.create_image(0, 0, image=self._placeholder, anchor="nw")
         cy = self._h_px // 2
         for tag, x, glyph, step in (("prev", 10, "‹", -1), ("next", self._w_px - 44, "›", 1)):
             item = self.create_image(x, cy - 17, image=self._arrow[False], anchor="nw", tags=(tag,))
@@ -406,7 +469,7 @@ class _Carousel(tk.Canvas):
         self._on_view(name, self._index, len(self._names))
 
 
-class _EntryCard(tk.Canvas):
+class _EntryCard(_Canvas):
     """Card with a caption and a single-line text field (commits on Enter / focus out)."""
 
     HINT = "-novid -console +fps_max 144"
@@ -439,6 +502,25 @@ class _EntryCard(tk.Canvas):
         self._entry.bind("<FocusIn>", self._focus_in)
         self._entry.bind("<FocusOut>", self._focus_out)
         self._entry.bind("<Return>", lambda _e: self._commit())
+        self._entry.bind("<Button-1>", lambda _e: self._entry.focus_force(), add="+")
+        self._entry.bind("<Control-KeyPress>", self._shortcut)
+        self._menu = tk.Menu(self, tearoff=0)
+        for title, event in (("Вырезать", "<<Cut>>"), ("Копировать", "<<Copy>>"), ("Вставить", "<<Paste>>")):
+            self._menu.add_command(label=title, command=lambda ev=event: self._entry.event_generate(ev))
+        self._entry.bind("<Button-3>", self._show_menu)
+
+    def _shortcut(self, event):
+        """Ctrl+C/V/X/A by physical key: Tk only knows them in the English layout."""
+        action = {67: "<<Copy>>", 86: "<<Paste>>", 88: "<<Cut>>", 65: "<<SelectAll>>"}.get(event.keycode)
+        if action is None:
+            return None
+        self._entry.event_generate(action)
+        return "break"  # or the built-in English-layout binding would paste a second time
+
+    def _show_menu(self, event) -> None:
+        self._entry.focus_force()
+        self._focus_in()
+        self._menu.tk_popup(event.x_root, event.y_root)
 
     def _show_hint(self) -> None:
         self._placeholder = True
@@ -471,6 +553,60 @@ class _EntryCard(tk.Canvas):
             self._show_hint()
 
 
+class _Gallery(tk.Frame):
+    """A page like the hero grids one: preview of each saved background and buttons under it."""
+
+    def __init__(self, parent, width, kind, sans, mono, on_use, on_add, on_edit, on_delete, hint) -> None:
+        super().__init__(parent, bg=BG)
+        self.kind = kind
+        self.carousel = _Carousel(
+            self, width, 214, self._view, load=lambda key: _background_picture(kind, key), whole=kind == "tab"
+        )
+        self.carousel.pack()
+        info = tk.Frame(self, bg=BG)
+        info.pack(fill="x", pady=(px(10), 0))
+        self._name = tk.Label(info, text="", bg=BG, fg=TEXT, font=(sans, 12, "bold"), anchor="w")
+        self._name.pack(side="left")
+        self._count = tk.Label(info, text="", bg=BG, fg=TEXT_MUTED, font=(mono, 9))
+        self._count.pack(side="right")
+        row = tk.Frame(self, bg=BG)
+        row.pack(fill="x", pady=(px(10), 0))
+        self._use = _Pill(row, "Выбрать", lambda: on_use(self), (sans, 9, "bold"), width=100, height=32)
+        self._use.pack(side="left")
+        HoverTip(self._use, hint)
+        _Pill(row, "+ Добавить", lambda: on_add(), (sans, 9), width=96, height=32).pack(side="left", padx=(px(6), 0))
+        self._edit = _Pill(row, "Настроить", lambda: on_edit(self), (sans, 9), width=92, height=32)
+        self._delete = _Pill(row, "Убрать", lambda: on_delete(self), (sans, 9), width=74, height=32)
+
+    def refresh(self, installed: bool, show: str = "") -> None:
+        keys = library.keys(self.kind)
+        chosen = library.selected(self.kind) if installed else ""
+        carousel = self.carousel
+        carousel._cache.clear()
+        carousel._names, carousel._selected = keys, chosen
+        wanted = next((k for k in (show, carousel.current(), chosen) if k in keys), keys[-1] if keys else "")
+        carousel._index = keys.index(wanted) if wanted else 0
+        carousel._render()
+
+    def _view(self, key: str, index: int, total: int) -> None:
+        item = library.get(self.kind, key) if key else None
+        name = item.name if item else "Фонов пока нет"
+        self._name.configure(text=name if len(name) <= 30 else name[:27] + "…")
+        self._count.configure(text=f"{index + 1} из {total}" if total else "")
+        if item and key == self.carousel._selected:
+            self._use.set_text("Стоит  ✓")
+            self._use.style("#2b2547", "#352c58", ACCENT, ACCENT)
+        else:
+            self._use.set_text("Выбрать")
+            self._use.style(ACCENT, "#b9a4fa", "#17122b", "#17122b")
+        self._edit.pack_forget()
+        self._delete.pack_forget()
+        if item:
+            self._delete.pack(side="right")
+            if item.file.suffix.lower() in menu_background.IMAGE_TYPES:
+                self._edit.pack(side="left", padx=(px(6), 0))
+
+
 class AppWindow:
     def __init__(
         self,
@@ -488,7 +624,15 @@ class AppWindow:
         on_add_grid: Callable[[str], None] | None = None,
         on_delete_grid: Callable[[str], None] | None = None,
         on_launch_dota: Callable[[], None] | None = None,
+        on_pick_tab_bg: Callable[[str], None] | None = None,
+        on_clear_tab_bg: Callable[[], None] | None = None,
+        on_pick_menu_bg: Callable[[str], None] | None = None,
+        on_clear_menu_bg: Callable[[], None] | None = None,
     ) -> None:
+        self._on_pick_tab_bg = on_pick_tab_bg or (lambda _p: None)
+        self._on_clear_tab_bg = on_clear_tab_bg or (lambda: None)
+        self._on_pick_menu_bg = on_pick_menu_bg or (lambda _p: None)
+        self._on_clear_menu_bg = on_clear_menu_bg or (lambda: None)
         self._on_launch_dota = on_launch_dota or (lambda: None)
         self._on_pick_grid = on_pick_grid or (lambda _n: None)
         self._on_add_grid = on_add_grid or (lambda _p: None)
@@ -513,10 +657,13 @@ class AppWindow:
         self._drag_x = 0
         self._drag_y = 0
 
+        global SCALE
+        enable_dpi_awareness()  # must happen before the first window, or Windows stretches it and it goes blurry
         self.root = tk.Tk()
+        SCALE = screen_scale(self.root)
         self.root.title("Largo Auto Config")
         self.root.configure(bg=BG)
-        self.root.geometry(f"{WIDTH}x{HEIGHT}")
+        self.root.geometry(f"{px(WIDTH)}x{px(HEIGHT)}")
         self.root.resizable(False, False)
         self.root.overrideredirect(True)
         self.root.attributes("-transparentcolor", BG)
@@ -536,6 +683,7 @@ class AppWindow:
         self._build_titlebar(shell)
         self._build_body(shell)
         self.set_auto(True)
+        add_click_catcher(self.root)
         try:
             windnd.hook_dropfiles(self.root, func=self._on_drop_files)
         except Exception:
@@ -544,16 +692,16 @@ class AppWindow:
     # ---- layout -----------------------------------------------------------
 
     def _build_titlebar(self, parent: tk.Frame) -> None:
-        bar = tk.Frame(parent, bg=BAR_BG, height=40)
+        bar = tk.Frame(parent, bg=BAR_BG, height=px(40))
         bar.pack(fill="x")
         bar.pack_propagate(False)
 
         self._logo_label = tk.Label(bar, bg=BAR_BG, bd=0, image=self._logo_on)
-        self._logo_label.pack(side="left", padx=(PAD, 8))
+        self._logo_label.pack(side="left", padx=(px(PAD), px(8)))
         title = tk.Label(bar, text="largo auto config", bg=BAR_BG, fg=TEXT_MUTED_SM, font=(self._mono, 9), anchor="w")
         title.pack(side="left")
         ver = tk.Label(bar, text=f"v{version.APP_VERSION}", bg=BAR_BG, fg="#4a4a50", font=(self._mono, 8), anchor="w")
-        ver.pack(side="left", padx=(8, 0))
+        ver.pack(side="left", padx=(px(8), 0))
 
         for w in (bar, self._logo_label, title):
             w.bind("<ButtonPress-1>", self._start_drag)
@@ -565,11 +713,11 @@ class AppWindow:
         self._mk_win_btn(controls, "—", self._on_minimize).pack(side="left")
         self._mk_win_btn(controls, "×", self._on_close, close=True).pack(side="left")
         # значок обновления: появляется, когда на GitHub вышла новая версия
-        self._update_btn = tk.Label(bar, text="↑", bg=BAR_BG, fg=ACCENT, font=("Segoe UI Semibold", 12), cursor="hand2", padx=10)
+        self._update_btn = tk.Label(bar, text="↑", bg=BAR_BG, fg=ACCENT, font=("Segoe UI Semibold", 12), cursor="hand2", padx=px(10))
         self._update_btn.bind("<Button-1>", lambda _e: self._on_update and self._on_update())
         self._update_tip = HoverTip(self._update_btn, "Доступно обновление")
         # Тонкая линия под шапкой: она же полоса загрузки обновления
-        self._line = tk.Canvas(parent, height=2, bg=LINE, highlightthickness=0, bd=0)
+        self._line = _Canvas(parent, height=2, bg=LINE, highlightthickness=0, bd=0)
         self._line.pack(fill="x")
 
     def set_progress(self, fraction) -> None:
@@ -577,7 +725,7 @@ class AppWindow:
         line = self._line
         line.delete("all")
         if fraction is not None:
-            width = max(1, line.winfo_width())
+            width = max(1, line.winfo_width() / SCALE)
             line.create_rectangle(0, 0, int(width * max(0.0, min(1.0, fraction))), 2, fill=ACCENT, width=0)
         try:
             set_taskbar_progress(window_handle(self.root), None if fraction is None else int(fraction * 1000), None if fraction is None else 1000)
@@ -596,7 +744,7 @@ class AppWindow:
 
         # bottom bar first (side="bottom") so it always keeps its space: status on the left, launch on the right
         bar = tk.Frame(parent, bg=BG)
-        bar.pack(side="bottom", fill="x", padx=PAD, pady=(0, 14))
+        bar.pack(side="bottom", fill="x", padx=px(PAD), pady=(0, px(14)))
         launch_btn = _Pill(
             bar, "▶  Запуск Dota", self._on_launch_dota, (self._sans, 10, "bold"), width=150, height=40,
             fill=ACCENT, hover="#b9a4fa", fg="#17122b", fg_hover="#17122b",
@@ -606,26 +754,26 @@ class AppWindow:
         self.status_var = tk.StringVar(value="")
         self._status = tk.Label(
             bar, textvariable=self.status_var, bg=BG, fg=TEXT_MUTED_SM, font=(self._mono, 9),
-            anchor="w", justify="left", wraplength=inner_w - 170,
+            anchor="w", justify="left", wraplength=px(inner_w - 170),
         )
         self._status.pack(side="left", fill="x", expand=True)
 
-        self._tabs = _Tabs(parent, inner_w, ["Главное", "Сетки героев", "Запуск"], self._show_tab, (self._sans, 9, "bold"))
-        self._tabs.pack(padx=PAD, pady=(12, 0))
+        self._tabs = _Tabs(parent, inner_w, ["Главное", "Сетки", "Меню", "Таб", "Запуск"], self._show_tab, (self._sans, 9, "bold"))
+        self._tabs.pack(padx=px(PAD), pady=(px(12), 0))
         holder = tk.Frame(parent, bg=BG)
-        holder.pack(fill="both", expand=True, padx=PAD, pady=(12, 0))
-        self._tab_frames = [tk.Frame(holder, bg=BG) for _ in range(3)]
+        holder.pack(fill="both", expand=True, padx=px(PAD), pady=(px(12), 0))
+        self._tab_frames = [tk.Frame(holder, bg=BG) for _ in range(5)]
 
         # --- Главное
         main = self._tab_frames[0]
         self._account_card = _Card(main, inner_w, "Аккаунт", self._mono)
-        self._account_card.pack(pady=(0, 8))
+        self._account_card.pack(pady=(0, px(8)))
         self._master_card = _Card(main, inner_w, "Главный аккаунт", self._mono)
-        self._master_card.pack(pady=(0, 8))
+        self._master_card.pack(pady=(0, px(8)))
         self._toggle = _ToggleCard(main, inner_w, "Автозамена", self._toggle_auto, self._sans)
-        self._toggle.pack(pady=(0, 8))
+        self._toggle.pack(pady=(0, px(8)))
         self._autostart_toggle = _ToggleCard(main, inner_w, "Автозапуск с Windows", self._toggle_autostart, self._sans)
-        self._autostart_toggle.pack(pady=(0, 12))
+        self._autostart_toggle.pack(pady=(0, px(12)))
         master_btn = _Button(main, "Сделать главным", self._on_set_master, (self._sans, 9, "bold"), primary=True)
         master_btn.pack(anchor="w")
         HoverTip(
@@ -639,13 +787,13 @@ class AppWindow:
         self._carousel = _Carousel(grids, inner_w, 214, self._on_grid_view)
         self._carousel.pack()
         info = tk.Frame(grids, bg=BG)
-        info.pack(fill="x", pady=(10, 0))
+        info.pack(fill="x", pady=(px(10), 0))
         self._grid_name = tk.Label(info, text="", bg=BG, fg=TEXT, font=(self._sans, 12, "bold"), anchor="w")
         self._grid_name.pack(side="left")
         self._grid_count = tk.Label(info, text="", bg=BG, fg=TEXT_MUTED, font=(self._mono, 9))
         self._grid_count.pack(side="right")
         row = tk.Frame(grids, bg=BG)
-        row.pack(fill="x", pady=(10, 0))
+        row.pack(fill="x", pady=(px(10), 0))
         self._grid_select = _Pill(row, "Выбрать", self._toggle_grid, (self._sans, 9, "bold"), width=132, height=32)
         self._grid_select.pack(side="left")
         HoverTip(
@@ -653,18 +801,36 @@ class AppWindow:
             "Выбранная сетка подставится на каждый аккаунт, а героев, которых ты в ней расставишь, "
             "приложение запомнит и перенесёт дальше. Нажми ещё раз на выбранную, чтобы снять выбор.",
         )
-        _Pill(row, "+ Добавить свою", self._pick_grid_file, (self._sans, 9), width=130, height=32).pack(side="left", padx=(8, 0))
+        _Pill(row, "+ Добавить свою", self._pick_grid_file, (self._sans, 9), width=130, height=32).pack(side="left", padx=(px(8), 0))
         self._grid_remove = _Pill(row, "Убрать", self._remove_grid, (self._sans, 9), width=78, height=32)
         self._grid_remove.pack(side="right")
 
+        # --- Меню и Таб: фоны
+        self._galleries = {}
+        for index, kind, add, hint in (
+            (2, "menu", self._pick_menu_bg,
+             "Фон главного меню вместо стандартного: картинка или анимация. Видно только тебе. Это мод файлов игры, "
+             "Valve его официально не поддерживает. Нажми на стоящий ещё раз, чтобы вернуть стандартный."),
+            (3, "tab", self._pick_tab_bg,
+             "Картинка под таблицей игроков (Tab). Видно только тебе. Это мод файлов игры, "
+             "Valve его официально не поддерживает. Нажми на стоящий ещё раз, чтобы вернуть стандартный."),
+        ):
+            gallery = _Gallery(
+                self._tab_frames[index], inner_w, kind, self._sans, self._mono,
+                self._use_background, add, self._edit_background, self._delete_background, hint,
+            )
+            gallery.pack(fill="x")
+            self._galleries[kind] = gallery
+        self._adopt_installed()
+
         # --- Запуск
-        run = self._tab_frames[2]
+        run = self._tab_frames[4]
         self._autoexec_card = _FileCard(
             run, inner_w, "Autoexec CFG", self._pick_autoexec, self._on_clear_autoexec, self._sans, self._mono
         )
-        self._autoexec_card.pack(pady=(0, 8))
+        self._autoexec_card.pack(pady=(0, px(8)))
         self._launch_card = _EntryCard(run, inner_w, "Параметры запуска Dota", self._on_launch_options, self._mono)
-        self._launch_card.pack(pady=(0, 12))
+        self._launch_card.pack(pady=(0, px(12)))
         HoverTip(
             self._launch_card,
             "Параметры запуска Dota 2 из Steam (-novid, -console, +exec ...). "
@@ -687,6 +853,73 @@ class AppWindow:
             else:
                 frame.pack_forget()
         self._tabs.select(index)
+        self._tab_index = index
+
+    # ---- background pages ----------------------------------------------------
+
+    def _installed(self, kind: str):
+        if kind == "menu":
+            return menu_background.current()
+        return tab_background.IMAGE_PATH if tab_background.has_image() else None
+
+    def _adopt_installed(self) -> None:
+        """A background set by an earlier version goes into the library once."""
+        for kind, module in (("menu", menu_background), ("tab", tab_background)):
+            installed = self._installed(kind)
+            if installed and not library.keys(kind):
+                file, box = crop_editor.recall(kind, installed)
+                look = module.look() if box else {"dim": module.look()["dim"], "clear": 0}
+                try:
+                    library.select(kind, library.add(kind, file, box, look, name="Текущий фон").key)
+                except OSError:
+                    pass
+            self._galleries[kind].refresh(bool(installed))
+
+    def _install(self, item, kind: str) -> None:
+        """Hand a library item to the app; its darkening and transparency go with it."""
+        module = menu_background if kind == "menu" else tab_background
+        try:
+            if item.look:
+                tab_background.save_look(module.LOOK_PATH, **item.look)
+            library.select(kind, item.key)
+        except OSError:
+            self.set_status("не удалось сохранить фон", ok=False)
+            return
+        if kind == "tab":
+            self._on_pick_tab_bg(str(item.file), item.box)
+        else:
+            self._on_pick_menu_bg(str(item.file), item.box)
+        self._galleries[kind].refresh(True, item.key)
+
+    def _use_background(self, gallery) -> None:
+        kind, key = gallery.kind, gallery.carousel.current()
+        item = library.get(kind, key) if key else None
+        if not item:
+            (self._pick_menu_bg if kind == "menu" else self._pick_tab_bg)()
+        elif key == gallery.carousel._selected:
+            (self._on_clear_menu_bg if kind == "menu" else self._on_clear_tab_bg)()
+        else:
+            self._install(item, kind)
+
+    def _edit_background(self, gallery) -> None:
+        item = library.get(gallery.kind, gallery.carousel.current())
+        if item:
+            crop = self._crop_menu_bg if gallery.kind == "menu" else self._crop_tab_bg
+            crop(str(item.file), item.box, item)
+
+    def _delete_background(self, gallery) -> None:
+        kind, key = gallery.kind, gallery.carousel.current()
+        item = library.get(kind, key)
+        if not item or not messagebox.askyesno(
+            "Убрать фон", f"Убрать «{item.name}» из списка? Твой исходный файл останется.", parent=self.root
+        ):
+            return
+        if key == gallery.carousel._selected:
+            (self._on_clear_menu_bg if kind == "menu" else self._on_clear_tab_bg)()
+            if self._installed(kind):  # Dota is running: the status line already says to close it
+                return
+        library.delete(kind, key)
+        gallery.refresh(bool(self._installed(kind)))
 
     # ---- hero grids tab ----------------------------------------------------
 
@@ -746,6 +979,57 @@ class AppWindow:
         if path:
             self._on_pick_autoexec(path)
 
+    def _pick_tab_bg(self) -> None:
+        path = filedialog.askopenfilename(
+            parent=self.root, title="Картинка под таблицу (Tab)",
+            filetypes=[("Картинки", "*.png *.jpg *.jpeg *.webp *.bmp"), ("Все файлы", "*.*")],
+        )
+        if path:
+            self._crop_tab_bg(path)
+
+    def _crop(self, path: str, kind: str, title: str, size, box=None, item=None) -> None:
+        """Let the player choose the visible part and the look, keep it in the library and install."""
+        module = menu_background if kind == "menu" else tab_background
+
+        def apply(chosen) -> None:
+            try:
+                saved = library.add(kind, Path(path), chosen, editor.look, name=item.name if item else "")
+            except OSError:
+                self.set_status("не удалось сохранить фон", ok=False)
+                return
+            self._install(saved, kind)
+
+        try:
+            editor = crop_editor.CropEditor(
+                self.root, Path(path), title, size, (item and item.look) or module.look(),
+                "menu" if kind == "menu" else "scoreboard", apply, scale=SCALE, font=self._sans, box=box,
+            )
+        except (OSError, ValueError, Image.DecompressionBombError):
+            self.set_status("не удалось открыть картинку", ok=False)
+
+    def _crop_tab_bg(self, path: str, box=None, item=None) -> None:
+        self._crop(path, "tab", "Фон таблицы (Tab)", (826, 906), box, item)
+
+    def _crop_menu_bg(self, path: str, box=None, item=None) -> None:
+        if Path(path).suffix.lower() in menu_background.IMAGE_TYPES:
+            self._crop(path, "menu", "Фон главного меню", menu_background.SIZE, box, item)
+            return
+        try:  # video: goes in as is, centred
+            saved = library.add("menu", Path(path))
+        except OSError:
+            self.set_status("не удалось прочитать файл", ok=False)
+            return
+        self._install(saved, "menu")
+
+    def _pick_menu_bg(self) -> None:
+        path = filedialog.askopenfilename(
+            parent=self.root, title="Фон главного меню",
+            filetypes=[("Картинки и видео", "*.png *.jpg *.jpeg *.webp *.bmp *.gif *.mp4 *.webm *.mov *.mkv *.avi"),
+                       ("Все файлы", "*.*")],
+        )
+        if path:
+            self._crop_menu_bg(path)
+
     def _pick_grid_file(self) -> None:
         path = filedialog.askopenfilename(
             parent=self.root, title="Файл сетки героев (hero_grid_config.json)",
@@ -769,10 +1053,15 @@ class AppWindow:
             if path.is_file():
                 if path.suffix.lower() == ".json":
                     self._on_add_grid(str(path))
+                elif path.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp", ".bmp"):
+                    crop = self._crop_menu_bg if self._tab_index == 2 else self._crop_tab_bg
+                    self.root.after(50, crop, str(path))
+                elif path.suffix.lower() in (".gif", ".mp4", ".webm", ".mov", ".mkv", ".avi"):
+                    self.root.after(50, self._crop_menu_bg, str(path))
                 else:
                     self._on_pick_autoexec(str(path))
                 return
-        self.set_status("перетащи файл .cfg или сетку .json", ok=False)
+        self.set_status("перетащи .cfg, сетку .json или картинку", ok=False)
 
     def _toggle_autostart(self) -> None:
         self.set_autostart(not self._autostart)
@@ -833,6 +1122,12 @@ class AppWindow:
     def set_grids(self, names: list[str], selected: str) -> None:
         self._carousel._cache.pop("", None)
         self._carousel.set(names, selected)
+
+    def set_tab_bg(self, name: str) -> None:
+        self._galleries["tab"].refresh(bool(name) and tab_background.has_image())
+
+    def set_menu_bg(self, name: str) -> None:
+        self._galleries["menu"].refresh(bool(name) and menu_background.current() is not None)
 
     def set_autoexec(self, name: str) -> None:
         self._autoexec_card.set(name)
