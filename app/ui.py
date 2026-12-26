@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import sys
 import tkinter as tk
 import tkinter.font as tkfont
 from tkinter import filedialog, messagebox
@@ -17,38 +16,32 @@ import grid_manager
 import menu_background
 import tab_background
 import crop_editor
+import theme
 import version
-from win_shell import add_click_catcher, enable_dpi_awareness, enable_glass, screen_scale, hide_from_taskbar, set_taskbar_progress, window_handle, window_origin
+from win_shell import enable_dpi_awareness, screen_scale, hide_from_taskbar, set_taskbar_progress, window_handle, window_origin
 
-# Design tokens (Largo CRM)
-BG = "#010101"  # colour key: Tk paints it, Windows makes it see-through glass (see win_shell.enable_glass)
-BG_RAISED = "#1c1c1c"
-BG_CARD = "#181819"
-BAR_BG = "#0d0d0d"  # title bar stays solid: click-through glass pixels could not be grabbed to drag the window
-BG_INPUT = "#262626"
-TEXT_MUTED = "#71717a"
-LINE = "#27272a"
-TEXT = "#f4f4f5"
-TEXT_SECONDARY = "#d4d4d8"
-TEXT_DIM = "#a1a1aa"
-TEXT_MUTED_SM = "#9a9aa2"
-ACCENT = "#a58cf8"
-DANGER = "#ff6b6b"
-LAMP_ONLINE = "#5b9ee6"
-LAMP_OFF = "#3a3a3a"
-SWITCH_OFF = "#2a2a2a"
-PRIMARY = "#b9b9bc"  # rgba(228,228,231,.8) on BG
-PRIMARY_HOVER = "#d4d4d8"
-PRIMARY_TEXT = "#18181b"
+# Цвета и шрифт — theme.py
+BG = theme.BG
+BG_CARD = theme.CARD
+BG_INPUT = theme.FIELD
+LINE = theme.LINE
+TEXT = theme.TEXT
+TEXT_SECONDARY = theme.TEXT_SECONDARY
+TEXT_DIM = theme.TEXT_DIM
+TEXT_MUTED = theme.TEXT_MUTED
+ACCENT = theme.ACCENT
+DANGER = theme.DANGER
+LAMP_ONLINE = theme.LAMP_ONLINE
+LAMP_OFF = theme.LAMP_OFF
 CLOSE_HOVER = "#c42b1c"
 
 WIDTH = 420
 HEIGHT = 520
 PAD = 16
-RADIUS = 18
-RADIUS_SM = 14
+RADIUS = 13
+RADIUS_SM = 9
 
-ASSETS = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent)) / "assets"
+ASSETS = theme.ASSETS
 LOGO_ON = ASSETS / "brand_icon.png"
 LOGO_OFF = ASSETS / "brand_off.png"
 LOGO_SIZE = 30
@@ -112,11 +105,6 @@ def _rgb(hex_color: str) -> tuple[int, int, int]:
     return int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
 
 
-def _blend(fg: str, bg: str, alpha: float) -> tuple[int, int, int]:
-    f, b = _rgb(fg), _rgb(bg)
-    return tuple(round(f[i] * alpha + b[i] * (1 - alpha)) for i in range(3))  # type: ignore[return-value]
-
-
 def _finish(img: Image.Image, size: tuple[int, int]) -> ImageTk.PhotoImage:
     return ImageTk.PhotoImage(img.resize((px(size[0]), px(size[1])), Image.Resampling.LANCZOS).convert("RGB"))
 
@@ -132,14 +120,21 @@ def _rounded(w: int, h: int, r: int, fill: str, outline: str | None = None, bg: 
     return _finish(img, (w, h))
 
 
+def _disc(size: int, fill: str) -> ImageTk.PhotoImage:
+    """Круг с прозрачными углами: лежит поверх картинки."""
+    img = Image.new("RGBA", (px(size) * 4, px(size) * 4), (0, 0, 0, 0))
+    ImageDraw.Draw(img).ellipse((0, 0, img.width - 1, img.height - 1), fill=fill)
+    return ImageTk.PhotoImage(img.resize((px(size), px(size)), Image.Resampling.LANCZOS))
+
+
 def _switch(on: bool, bg: str) -> ImageTk.PhotoImage:
-    w, h, s = 34, 16, 6
+    w, h, s = 38, 22, 6
     img = Image.new("RGB", (w * s, h * s), bg)
     d = ImageDraw.Draw(img)
-    d.rounded_rectangle((0, 0, w * s - 1, h * s - 1), radius=h * s // 2, fill=ACCENT if on else SWITCH_OFF)
-    k, m = 12 * s, 2 * s
+    d.rounded_rectangle((0, 0, w * s - 1, h * s - 1), radius=h * s // 2, fill=ACCENT if on else theme.SWITCH_OFF)
+    k, m = 16 * s, 3 * s
     x = (w * s - m - k) if on else m
-    d.ellipse((x, m, x + k, m + k), fill="#ffffff" if on else "#c8c8c8")
+    d.ellipse((x, m, x + k, m + k), fill=theme.ACCENT_INK if on and not theme.LIGHT else "#ffffff")
     return _finish(img, (w, h))
 
 
@@ -148,7 +143,6 @@ def _lamp(color: str, bg: str) -> ImageTk.PhotoImage:
     img = Image.new("RGB", (size * s, size * s), bg)
     d = ImageDraw.Draw(img)
     c = size * s / 2
-    d.ellipse((c - 7 * s, c - 7 * s, c + 7 * s, c + 7 * s), fill=_blend(color, bg, 0.16))
     d.ellipse((c - 4.5 * s, c - 4.5 * s, c + 4.5 * s, c + 4.5 * s), fill=color)
     return _finish(img, (size, size))
 
@@ -157,7 +151,7 @@ def _logo(path: Path) -> ImageTk.PhotoImage | None:
     if not path.is_file():
         return None
     img = Image.open(path).convert("RGBA").resize((px(LOGO_SIZE), px(LOGO_SIZE)), Image.Resampling.LANCZOS)
-    canvas = Image.new("RGBA", img.size, BAR_BG)
+    canvas = Image.new("RGBA", img.size, BG)
     canvas.alpha_composite(img)
     return ImageTk.PhotoImage(canvas.convert("RGB"))
 
@@ -197,9 +191,9 @@ class HoverTip:
             frame,
             text=self._text,
             justify="left",
-            bg="#151516",
+            bg=BG_CARD,
             fg=TEXT_DIM,
-            font=("Segoe UI", 8),
+            font=("Onest", 9),
             padx=px(8),
             pady=px(6),
             wraplength=px(280),
@@ -222,16 +216,16 @@ class HoverTip:
 
 
 class _Card(_Canvas):
-    """Labelled value card: UPPERCASE mono caption, value, status lamp."""
+    """Labelled value card: caption, value, status lamp."""
 
     def __init__(self, parent: tk.Widget, width: int, label: str, mono: str) -> None:
         super().__init__(parent, width=width, height=56, bg=BG, highlightthickness=0, bd=0)
         self._bg_img = _rounded(width, 56, RADIUS, BG_CARD)
         self._lamps = {c: _lamp(c, BG_CARD) for c in (LAMP_ONLINE, ACCENT, LAMP_OFF)}
         self.create_image(0, 0, image=self._bg_img, anchor="nw")
-        self.create_text(14, 17, text=label.upper(), anchor="w", fill=TEXT_MUTED_SM, font=(mono, 8))
+        self.create_text(14, 17, text=label, anchor="w", fill=TEXT_MUTED, font=(mono, 9))
         self._lamp_item = self.create_image(14, 38, image=self._lamps[LAMP_OFF], anchor="w")
-        self._value = self.create_text(34, 38, text="—", anchor="w", fill=TEXT, font=(mono, 11))
+        self._value = self.create_text(34, 38, text="—", anchor="w", fill=TEXT, font=(mono, 12, "bold"))
 
     def set(self, value: str, lamp: str) -> None:
         self.itemconfigure(self._value, text=value)
@@ -242,15 +236,15 @@ class _Button(_Canvas):
     """Rounded button: 'primary' (light) or outlined ghost."""
 
     def __init__(self, parent: tk.Widget, text: str, command: Callable[[], None], font: tuple, primary: bool, bg: str = BG) -> None:
-        w, h = tkfont.Font(font=font).measure(text) + 28, 28
+        w, h = round(tkfont.Font(font=font).measure(text) / SCALE) + 30, 32
         super().__init__(parent, width=w, height=h, bg=bg, highlightthickness=0, bd=0, cursor="hand2")
         if primary:
-            idle = _rounded(w, h, RADIUS_SM, PRIMARY, bg=bg)
-            hover = _rounded(w, h, RADIUS_SM, PRIMARY_HOVER, bg=bg)
-            self._fg = (PRIMARY_TEXT, PRIMARY_TEXT)
+            idle = _rounded(w, h, RADIUS_SM, theme.ACCENT_FILL, bg=bg)
+            hover = _rounded(w, h, RADIUS_SM, theme.ACCENT_FILL_HOVER, bg=bg)
+            self._fg = (theme.ACCENT_INK, theme.ACCENT_INK)
         else:
-            idle = _rounded(w, h, RADIUS_SM, BG_CARD, bg=bg)
-            hover = _rounded(w, h, RADIUS_SM, "#262628", bg=bg)
+            idle = _rounded(w, h, RADIUS_SM, theme.BUTTON, bg=bg)
+            hover = _rounded(w, h, RADIUS_SM, theme.BUTTON_HOVER, bg=bg)
             self._fg = (TEXT_DIM, TEXT)
         self._imgs = (idle, hover)
         self._bg_item = self.create_image(0, 0, image=idle, anchor="nw")
@@ -296,10 +290,10 @@ class _FileCard(_Canvas):
     ) -> None:
         super().__init__(parent, width=width, height=44, bg=BG, highlightthickness=0, bd=0, cursor="hand2")
         self._idle = _rounded(width, 44, RADIUS, BG_CARD)
-        self._hover = _rounded(width, 44, RADIUS, "#212123")
+        self._hover = _rounded(width, 44, RADIUS, theme.CARD_HOVER)
         self._bg_item = self.create_image(0, 0, image=self._idle, anchor="nw")
         self.create_text(14, 22, text=label, anchor="w", fill=TEXT_SECONDARY, font=(sans, 10))
-        self._value = self.create_text(width - 14, 22, text="", anchor="e", fill=TEXT_MUTED_SM, font=(mono, 9))
+        self._value = self.create_text(width - 14, 22, text="", anchor="e", fill=TEXT_MUTED, font=(mono, 9))
         self.set("")
         self.bind("<Enter>", lambda _e: self.itemconfigure(self._bg_item, image=self._hover))
         self.bind("<Leave>", lambda _e: self.itemconfigure(self._bg_item, image=self._idle))
@@ -311,14 +305,14 @@ class _FileCard(_Canvas):
             shown = name if len(name) <= 26 else name[:23] + "…"
             self.itemconfigure(self._value, text=shown, fill=ACCENT)
         else:
-            self.itemconfigure(self._value, text="выбрать или перетащить", fill=TEXT_MUTED_SM)
+            self.itemconfigure(self._value, text="Выбрать или перетащить", fill=TEXT_MUTED)
 
 
 class _Pill(_Canvas):
     """Rounded pill button with its own colours; text can change (selected / not selected)."""
 
-    def __init__(self, parent, text, command, font, width, height=32, fill=BG_CARD, hover="#262628",
-                 fg=TEXT_DIM, fg_hover=TEXT, outline=None, bg=BG) -> None:
+    def __init__(self, parent, text, command, font, width, height=32, fill=theme.BUTTON, hover=theme.BUTTON_HOVER,
+                 fg=TEXT_SECONDARY, fg_hover=TEXT, outline=None, bg=BG) -> None:
         super().__init__(parent, width=width, height=height, bg=bg, highlightthickness=0, bd=0, cursor="hand2")
         self._w_px, self._h_px = width, height
         self._colors = (fill, hover, fg, fg_hover, outline, bg)
@@ -335,8 +329,8 @@ class _Pill(_Canvas):
         bg = self._colors[5]
         self._colors = (fill, hover, fg, fg_hover, outline, bg)
         self._imgs = {
-            0: _rounded(self._w_px, self._h_px, self._h_px // 2, fill, outline, bg=bg),
-            1: _rounded(self._w_px, self._h_px, self._h_px // 2, hover, outline, bg=bg),
+            0: _rounded(self._w_px, self._h_px, RADIUS_SM, fill, outline, bg=bg),
+            1: _rounded(self._w_px, self._h_px, RADIUS_SM, hover, outline, bg=bg),
         }
         self._paint(self._state)
 
@@ -350,17 +344,17 @@ class _Pill(_Canvas):
 
 
 class _Tabs(_Canvas):
-    """Segmented pill with the section names; the active one is tinted with the accent."""
+    """Segmented pill with the section names; the active one is raised."""
 
-    TRACK = "#0e0e10"
-    ACTIVE = "#2b2547"
+    TRACK = theme.BUTTON
+    ACTIVE = BG_CARD
 
     def __init__(self, parent, width, names, on_change, font) -> None:
         super().__init__(parent, width=width, height=36, bg=BG, highlightthickness=0, bd=0, cursor="hand2")
         self._names, self._on_change, self._font = names, on_change, font
         self._seg = (width - 8) / len(names)
-        self._track = _rounded(width, 36, 18, self.TRACK)
-        self._active = _rounded(int(self._seg), 28, 14, self.ACTIVE, bg=self.TRACK)
+        self._track = _rounded(width, 36, 10, self.TRACK)
+        self._active = _rounded(int(self._seg), 28, 7, self.ACTIVE, bg=self.TRACK)
         self._index = 0
         self.bind("<Button-1>", self._click)
         self._draw()
@@ -374,7 +368,7 @@ class _Tabs(_Canvas):
                 self.create_image(x0, 4, image=self._active, anchor="nw")
             self.create_text(
                 x0 + self._seg / 2, 18, text=name, font=self._font,
-                fill=ACCENT if i == self._index else TEXT_MUTED_SM,
+                fill=TEXT if i == self._index else TEXT_DIM,
             )
 
     def _click(self, event) -> None:
@@ -400,8 +394,8 @@ class _Carousel(_Canvas):
         self._selected = ""
         self._index = 0
         self._cache: dict[str, ImageTk.PhotoImage] = {}
-        self._placeholder = _rounded(width, height, 16, "#0a0f11")
-        self._arrow = {False: _rounded(34, 34, 17, "#0b0b0d"), True: _rounded(34, 34, 17, "#26262b")}
+        self._placeholder = _rounded(width, height, RADIUS, theme.BUTTON)
+        self._arrow = {False: _disc(34, "#0b0b0d"), True: _disc(34, "#3a3a40")}
         self.bind("<MouseWheel>", lambda e: self.flip(-1 if e.delta > 0 else 1))
 
     def _image(self, name: str) -> ImageTk.PhotoImage:
@@ -419,7 +413,7 @@ class _Carousel(_Canvas):
                 crop.paste(src, ((w - src.width) // 2, (h - src.height) // 2))
                 s = 4
                 mask = Image.new("L", (w * s, h * s), 0)
-                ImageDraw.Draw(mask).rounded_rectangle((0, 0, w * s - 1, h * s - 1), radius=px(16) * s, fill=255)
+                ImageDraw.Draw(mask).rounded_rectangle((0, 0, w * s - 1, h * s - 1), radius=px(RADIUS) * s, fill=255)
                 mask = mask.resize((w, h), Image.Resampling.LANCZOS)
                 canvas = Image.new("RGB", (w, h), _rgb(BG))
                 canvas.paste(crop, (0, 0), mask)
@@ -462,7 +456,7 @@ class _Carousel(_Canvas):
         cy = self._h_px // 2
         for tag, x, glyph, step in (("prev", 10, "‹", -1), ("next", self._w_px - 44, "›", 1)):
             item = self.create_image(x, cy - 17, image=self._arrow[False], anchor="nw", tags=(tag,))
-            self.create_text(x + 17, cy - 2, text=glyph, fill=TEXT, font=("Segoe UI", 16), tags=(tag,))
+            self.create_text(x + 17, cy - 2, text=glyph, fill="#ffffff", font=("Segoe UI", 16), tags=(tag,))
             self.tag_bind(tag, "<Button-1>", lambda _e, st=step: self.flip(st))
             self.tag_bind(tag, "<Enter>", lambda _e, it=item: (self.itemconfigure(it, image=self._arrow[True]), self.configure(cursor="hand2")))
             self.tag_bind(tag, "<Leave>", lambda _e, it=item: (self.itemconfigure(it, image=self._arrow[False]), self.configure(cursor="")))
@@ -482,7 +476,7 @@ class _EntryCard(_Canvas):
         self._bg_img = _rounded(width, 68, RADIUS, BG_CARD)
         self._field_img = _rounded(width - 20, 28, RADIUS_SM, BG_INPUT, bg=BG_CARD)
         self.create_image(0, 0, image=self._bg_img, anchor="nw")
-        self.create_text(14, 17, text=label.upper(), anchor="w", fill=TEXT_MUTED_SM, font=(mono, 8))
+        self.create_text(14, 17, text=label, anchor="w", fill=TEXT_MUTED, font=(mono, 9))
         self.create_image(10, 30, image=self._field_img, anchor="nw")
         self._placeholder = True
         self._entry = tk.Entry(
@@ -490,9 +484,9 @@ class _EntryCard(_Canvas):
             bd=0,
             relief="flat",
             bg=BG_INPUT,
-            fg=TEXT_MUTED_SM,
+            fg=TEXT_MUTED,
             insertbackground=TEXT,
-            selectbackground="#3f3f46",
+            selectbackground=theme.SELECTION,
             selectforeground=TEXT,
             highlightthickness=0,
             font=(mono, 9),
@@ -595,10 +589,10 @@ class _Gallery(tk.Frame):
         self._count.configure(text=f"{index + 1} из {total}" if total else "")
         if item and key == self.carousel._selected:
             self._use.set_text("Стоит  ✓")
-            self._use.style("#2b2547", "#352c58", ACCENT, ACCENT)
+            self._use.style(theme.ACCENT_TINT, theme.ACCENT_TINT_HOVER, ACCENT, ACCENT)
         else:
             self._use.set_text("Выбрать")
-            self._use.style(ACCENT, "#b9a4fa", "#17122b", "#17122b")
+            self._use.style(theme.ACCENT_FILL, theme.ACCENT_FILL_HOVER, theme.ACCENT_INK, theme.ACCENT_INK)
         self._edit.pack_forget()
         self._delete.pack_forget()
         if item:
@@ -639,7 +633,6 @@ class AppWindow:
         self._on_delete_grid = on_delete_grid or (lambda _n: None)
         self._on_update = on_update
         self._status_text = ""
-        self._dragging = False
         self._idle_text = ""
         self._update_btn: tk.Label | None = None
         self._update_pulse = 0
@@ -659,6 +652,7 @@ class AppWindow:
 
         global SCALE
         enable_dpi_awareness()  # must happen before the first window, or Windows stretches it and it goes blurry
+        theme.load_fonts()  # до первого окна, иначе Tk не увидит шрифт
         self.root = tk.Tk()
         SCALE = screen_scale(self.root)
         self.root.title("Largo Auto Config")
@@ -666,14 +660,12 @@ class AppWindow:
         self.root.geometry(f"{px(WIDTH)}x{px(HEIGHT)}")
         self.root.resizable(False, False)
         self.root.overrideredirect(True)
-        self.root.attributes("-transparentcolor", BG)
         self.root.after(50, lambda: hide_from_taskbar(self.root))
-        self.root.after(120, lambda: enable_glass(self.root, 0x0F0F0F, 0x90))
+        self.root.after(60, lambda: theme.round_corners(window_handle(self.root)))
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
 
         families = set(tkfont.families(self.root))
-        self._sans = "Inter" if "Inter" in families else "Segoe UI"
-        self._mono = "JetBrains Mono" if "JetBrains Mono" in families else "Consolas"
+        self._sans = self._mono = "Onest" if "Onest" in families else "Segoe UI"
 
         self._logo_on = _logo(LOGO_ON)
         self._logo_off = _logo(LOGO_OFF) or self._logo_on
@@ -683,7 +675,6 @@ class AppWindow:
         self._build_titlebar(shell)
         self._build_body(shell)
         self.set_auto(True)
-        add_click_catcher(self.root)
         try:
             windnd.hook_dropfiles(self.root, func=self._on_drop_files)
         except Exception:
@@ -692,32 +683,31 @@ class AppWindow:
     # ---- layout -----------------------------------------------------------
 
     def _build_titlebar(self, parent: tk.Frame) -> None:
-        bar = tk.Frame(parent, bg=BAR_BG, height=px(40))
+        bar = tk.Frame(parent, bg=BG, height=px(40))
         bar.pack(fill="x")
         bar.pack_propagate(False)
 
-        self._logo_label = tk.Label(bar, bg=BAR_BG, bd=0, image=self._logo_on)
+        self._logo_label = tk.Label(bar, bg=BG, bd=0, image=self._logo_on)
         self._logo_label.pack(side="left", padx=(px(PAD), px(8)))
-        title = tk.Label(bar, text="largo auto config", bg=BAR_BG, fg=TEXT_MUTED_SM, font=(self._mono, 9), anchor="w")
+        title = tk.Label(bar, text="Largo Auto Config", bg=BG, fg=TEXT, font=(self._sans, 10, "bold"), anchor="w")
         title.pack(side="left")
-        ver = tk.Label(bar, text=f"v{version.APP_VERSION}", bg=BAR_BG, fg="#4a4a50", font=(self._mono, 8), anchor="w")
+        ver = tk.Label(bar, text=f"v{version.APP_VERSION}", bg=BG, fg=TEXT_MUTED, font=(self._sans, 9), anchor="w")
         ver.pack(side="left", padx=(px(8), 0))
 
         for w in (bar, self._logo_label, title):
             w.bind("<ButtonPress-1>", self._start_drag)
             w.bind("<B1-Motion>", self._on_drag)
-            w.bind("<ButtonRelease-1>", self._end_drag)
 
-        controls = tk.Frame(bar, bg=BAR_BG)
+        controls = tk.Frame(bar, bg=BG)
         controls.pack(side="right")
         self._mk_win_btn(controls, "—", self._on_minimize).pack(side="left")
         self._mk_win_btn(controls, "×", self._on_close, close=True).pack(side="left")
         # значок обновления: появляется, когда на GitHub вышла новая версия
-        self._update_btn = tk.Label(bar, text="↑", bg=BAR_BG, fg=ACCENT, font=("Segoe UI Semibold", 12), cursor="hand2", padx=px(10))
+        self._update_btn = tk.Label(bar, text="↑", bg=BG, fg=ACCENT, font=("Segoe UI Semibold", 12), cursor="hand2", padx=px(10))
         self._update_btn.bind("<Button-1>", lambda _e: self._on_update and self._on_update())
         self._update_tip = HoverTip(self._update_btn, "Доступно обновление")
         # Тонкая линия под шапкой: она же полоса загрузки обновления
-        self._line = _Canvas(parent, height=2, bg=LINE, highlightthickness=0, bd=0)
+        self._line = _Canvas(parent, height=2, bg=BG, highlightthickness=0, bd=0)
         self._line.pack(fill="x")
 
     def set_progress(self, fraction) -> None:
@@ -733,9 +723,9 @@ class AppWindow:
             pass
 
     def _mk_win_btn(self, parent: tk.Frame, text: str, command, close: bool = False) -> tk.Label:
-        btn = tk.Label(parent, text=text, bg=BAR_BG, fg=TEXT_DIM, width=4, font=("Segoe UI", 11), cursor="hand2")
-        btn.bind("<Enter>", lambda _e: btn.configure(bg=CLOSE_HOVER if close else BG_RAISED, fg="#ffffff"))
-        btn.bind("<Leave>", lambda _e: btn.configure(bg=BAR_BG, fg=TEXT_DIM))
+        btn = tk.Label(parent, text=text, bg=BG, fg=TEXT_DIM, width=4, font=("Segoe UI", 11), cursor="hand2")
+        btn.bind("<Enter>", lambda _e: btn.configure(bg=CLOSE_HOVER if close else theme.BUTTON, fg="#ffffff" if close else TEXT))
+        btn.bind("<Leave>", lambda _e: btn.configure(bg=BG, fg=TEXT_DIM))
         btn.bind("<Button-1>", lambda _e: command())
         return btn
 
@@ -747,13 +737,13 @@ class AppWindow:
         bar.pack(side="bottom", fill="x", padx=px(PAD), pady=(0, px(14)))
         launch_btn = _Pill(
             bar, "▶  Запуск Dota", self._on_launch_dota, (self._sans, 10, "bold"), width=150, height=40,
-            fill=ACCENT, hover="#b9a4fa", fg="#17122b", fg_hover="#17122b",
+            fill=theme.ACCENT_FILL, hover=theme.ACCENT_FILL_HOVER, fg=theme.ACCENT_INK, fg_hover=theme.ACCENT_INK,
         )
         launch_btn.pack(side="right")
         HoverTip(launch_btn, "Сначала применит всё выбранное к текущему аккаунту, потом запустит Dota 2 через Steam.")
         self.status_var = tk.StringVar(value="")
         self._status = tk.Label(
-            bar, textvariable=self.status_var, bg=BG, fg=TEXT_MUTED_SM, font=(self._mono, 9),
+            bar, textvariable=self.status_var, bg=BG, fg=TEXT_MUTED, font=(self._mono, 9),
             anchor="w", justify="left", wraplength=px(inner_w - 170),
         )
         self._status.pack(side="left", fill="x", expand=True)
@@ -930,10 +920,10 @@ class AppWindow:
         chosen = bool(name) and name == getattr(self._carousel, "_selected", "")
         if chosen:
             self._grid_select.set_text("Выбрана  ✓")
-            self._grid_select.style("#2b2547", "#352c58", ACCENT, ACCENT)
+            self._grid_select.style(theme.ACCENT_TINT, theme.ACCENT_TINT_HOVER, ACCENT, ACCENT)
         else:
             self._grid_select.set_text("Выбрать")
-            self._grid_select.style(ACCENT, "#b9a4fa", "#17122b", "#17122b")
+            self._grid_select.style(theme.ACCENT_FILL, theme.ACCENT_FILL_HOVER, theme.ACCENT_INK, theme.ACCENT_INK)
         if name and grid_manager.is_removable(name):
             self._grid_remove.set_text("Убрать" if not grid_manager.is_bundled(name) else "Сбросить")
             self._grid_remove.pack(side="right")
@@ -952,20 +942,12 @@ class AppWindow:
 
     # ---- drag / actions ----------------------------------------------------
 
-    def _end_drag(self, _event) -> None:
-        if self._dragging:
-            self._dragging = False
-            enable_glass(self.root, 0x0F0F0F, 0x90)
-
     def _start_drag(self, event) -> None:
         ox, oy = window_origin(self.root)
         self._drag_x = event.x_root - ox
         self._drag_y = event.y_root - oy
 
     def _on_drag(self, event) -> None:
-        if not self._dragging:  # a plain click must not change the look; blur only goes off while moving
-            self._dragging = True
-            enable_glass(self.root, 0x0F0F0F, 0xC8, blur=False)
         self.root.geometry(f"+{event.x_root - self._drag_x}+{event.y_root - self._drag_y}")
 
     def _toggle_auto(self) -> None:
@@ -1087,14 +1069,14 @@ class AppWindow:
         if btn is None or not btn.winfo_ismapped():
             return
         self._update_pulse = (self._update_pulse + 1) % 2
-        btn.configure(fg=ACCENT if self._update_pulse else "#6a58b0")
+        btn.configure(fg=ACCENT if self._update_pulse else TEXT_MUTED)
         btn.after(900, self._pulse_update)
 
     def set_account(self, name: str, account_id: str = "") -> None:
         self._account_card.set(name, LAMP_ONLINE if account_id else LAMP_OFF)
 
     def set_master(self, name: str = "") -> None:
-        self._master_card.set(name or "не выбран", ACCENT if name else LAMP_OFF)
+        self._master_card.set(name or "Не выбран", ACCENT if name else LAMP_OFF)
 
     def set_idle(self, text: str) -> None:
         """What the status line says when nothing else is going on (update check result)."""
@@ -1105,7 +1087,7 @@ class AppWindow:
     def set_status(self, text: str, ok: bool = True) -> None:
         self._status_text = text
         self.status_var.set(text or getattr(self, "_idle_text", ""))
-        self._status.configure(fg=TEXT_MUTED_SM if ok else DANGER)
+        self._status.configure(fg=TEXT_MUTED if ok else DANGER)
 
     def set_auto(self, enabled: bool) -> None:
         self._auto = enabled

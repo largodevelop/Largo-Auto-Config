@@ -9,14 +9,11 @@ import threading
 from collections.abc import Callable
 
 GWL_EXSTYLE = -20
-GWLP_HWNDPARENT = -8
-WS_EX_NOACTIVATE = 0x08000000
 WS_EX_APPWINDOW = 0x00040000
 WS_EX_TOOLWINDOW = 0x00000080
 SWP_NOMOVE = 0x0002
 SWP_NOSIZE = 0x0001
 SWP_NOZORDER = 0x0004
-SWP_NOACTIVATE = 0x0010
 SWP_FRAMECHANGED = 0x0020
 SW_HIDE = 0
 SW_RESTORE = 9
@@ -42,28 +39,6 @@ def _hwnd_from_tk(root) -> int:
     return int(hwnd or wid)
 
 
-def enable_glass(root, tint: int = 0x0F0F0F, opacity: int = 0x99, blur: bool = True) -> bool:
-    """Frosted dark glass: blur of whatever is behind the window (Windows 10/11 acrylic)."""
-    if sys.platform != "win32":
-        return False
-    try:
-        hwnd = _hwnd_from_tk(root)
-
-        class AccentPolicy(ctypes.Structure):
-            _fields_ = [("AccentState", ctypes.c_int), ("AccentFlags", ctypes.c_int),
-                        ("GradientColor", ctypes.c_uint), ("AnimationId", ctypes.c_int)]
-
-        class WinCompAttr(ctypes.Structure):
-            _fields_ = [("Attribute", ctypes.c_int), ("Data", ctypes.c_void_p), ("SizeOfData", ctypes.c_size_t)]
-
-        r, g, b = (tint >> 16) & 0xFF, (tint >> 8) & 0xFF, tint & 0xFF
-        policy = AccentPolicy(4 if blur else 2, 2 if blur else 0, (opacity << 24) | (b << 16) | (g << 8) | r, 0)  # 4 = acrylic blur, 2 = plain tint (used while dragging: blur makes the move laggy)
-        data = WinCompAttr(19, ctypes.cast(ctypes.pointer(policy), ctypes.c_void_p), ctypes.sizeof(policy))
-        return bool(ctypes.windll.user32.SetWindowCompositionAttribute(hwnd, ctypes.byref(data)))
-    except (OSError, AttributeError):
-        return False
-
-
 def enable_dpi_awareness() -> None:
     try:
         ctypes.windll.shcore.SetProcessDpiAwareness(1)  # 1 = system aware
@@ -74,52 +49,6 @@ def enable_dpi_awareness() -> None:
 def screen_scale(root) -> float:
     """1.0 at 100% Windows scale, 1.5 at 150%."""
     return max(1.0, root.winfo_fpixels("1i") / 96.0)
-
-
-def add_click_catcher(root) -> None:
-    """Clicks on the see-through glass pixels fall through the window to whatever is behind it.
-
-    An all but invisible window of the same size sits right under ours and takes those clicks.
-    Ours is made its "owned" window, so Windows always keeps it on top of the catcher.
-    """
-    import tkinter as tk
-
-    catcher = tk.Toplevel(root, bg="#000000")
-    catcher.overrideredirect(True)
-    catcher.attributes("-alpha", 0.01)
-    catcher.withdraw()
-    user32 = ctypes.windll.user32
-    long_ptr = ctypes.c_ssize_t
-    get_long = getattr(user32, "GetWindowLongPtrW", user32.GetWindowLongW)
-    set_long = getattr(user32, "SetWindowLongPtrW", user32.SetWindowLongW)
-    get_long.argtypes = [ctypes.c_void_p, ctypes.c_int]
-    get_long.restype = long_ptr
-    set_long.argtypes = [ctypes.c_void_p, ctypes.c_int, long_ptr]
-    set_long.restype = long_ptr
-
-    def follow(event=None) -> None:
-        if event is not None and event.widget is not root and event.type.name in ("Configure", "Map", "Unmap"):
-            return
-        if root.state() != "normal":
-            catcher.withdraw()
-            return
-        x, y = window_origin(root)
-        catcher.geometry(f"{root.winfo_width()}x{root.winfo_height()}+{x}+{y}")
-        if catcher.state() != "normal":
-            catcher.deiconify()
-            under = _hwnd_from_tk(catcher)
-            # tool window (not in Alt+Tab) that never takes focus
-            set_long(under, GWL_EXSTYLE, get_long(under, GWL_EXSTYLE) | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)
-            set_long(_hwnd_from_tk(root), GWLP_HWNDPARENT, under)
-        # keep the catcher directly under our window, whatever else was opened in between
-        user32.SetWindowPos(
-            ctypes.c_void_p(_hwnd_from_tk(catcher)), ctypes.c_void_p(_hwnd_from_tk(root)),
-            0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-        )
-
-    for sequence in ("<Configure>", "<Map>", "<Unmap>", "<FocusIn>", "<ButtonPress>"):
-        root.bind(sequence, follow, add="+")
-    root.after(200, follow)
 
 
 def window_origin(root) -> tuple[int, int]:

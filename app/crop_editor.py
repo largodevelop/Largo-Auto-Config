@@ -9,13 +9,14 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageEnhance, ImageOps, ImageTk
 
+import theme
 from paths import PROFILES_DIR
 
 MAX_ZOOM = 5.0
-_BG = "#141416"
-_TEXT = "#f4f4f5"
-_MUTED = "#9a9aa2"
-_ACCENT = "#a58cf8"
+_BG = theme.BG
+_TEXT = theme.TEXT
+_MUTED = theme.TEXT_MUTED
+_ACCENT = theme.ACCENT_FILL
 
 
 # Originals kept by the previous version; read once to move them into the background library.
@@ -156,11 +157,11 @@ class CropEditor:
         self._canvas = tk.Canvas(win, width=self._w, height=self._h, bg="black", highlightthickness=0, cursor="fleur")
         self._canvas.pack(padx=px(16), pady=(px(16), px(8)))
         self._item = self._canvas.create_image(0, 0, anchor="nw")
-        tk.Label(win, text="Тяни картинку мышью, колесо — приближение", bg=_BG, fg=_MUTED, font=(font, 9)).pack()
+        tk.Label(win, text="Двигай картинку мышью, приближай колесом", bg=_BG, fg=_MUTED, font=(font, 9)).pack()
 
         self._slider = tk.Scale(
             win, from_=1.0, to=MAX_ZOOM, resolution=0.01, orient="horizontal", showvalue=False,
-            command=self._slide, bg=_ACCENT, troughcolor="#2a2a2e", activebackground="#b9a4fa",
+            command=self._slide, bg=_ACCENT, troughcolor=theme.BUTTON, activebackground=theme.ACCENT_FILL_HOVER,
             highlightthickness=0, bd=0, sliderrelief="flat", width=px(8), sliderlength=px(22), length=px(260),
         )
         self._slider.pack(pady=px(8))
@@ -182,8 +183,8 @@ class CropEditor:
                 self._render()
 
             slider = tk.Scale(
-                panel, from_=0, to=top, orient="horizontal", showvalue=False, bg=_ACCENT, troughcolor="#2a2a2e",
-                activebackground="#b9a4fa", highlightthickness=0, bd=0, sliderrelief="flat", width=px(8),
+                panel, from_=0, to=top, orient="horizontal", showvalue=False, bg=_ACCENT, troughcolor=theme.BUTTON,
+                activebackground=theme.ACCENT_FILL_HOVER, highlightthickness=0, bd=0, sliderrelief="flat", width=px(8),
                 sliderlength=px(22), length=px(220),
             )
             slider.set(self.look[key])
@@ -199,8 +200,8 @@ class CropEditor:
             selectcolor=_BG, activebackground=_BG, activeforeground=_TEXT, font=(font, 9), bd=0,
         ).pack(side="left")
         for text, command, fill, color in (
-            ("Применить", self._apply, _ACCENT, "#17122b"),
-            ("Отмена", win.destroy, "#2a2a2e", _TEXT),
+            ("Применить", self._apply, _ACCENT, theme.ACCENT_INK),
+            ("Отмена", win.destroy, theme.BUTTON, _TEXT),
         ):
             tk.Button(
                 row, text=text, command=command, bg=fill, fg=color, activebackground=fill, activeforeground=color,
